@@ -1,4 +1,4 @@
-WF-MAGI2 v4.0.0  |  Windows 测试回单
+WF-MAGI2 v4.1.0  |  Windows 测试回单
 
 请用包内的 example_workflows/WF-MAGI2.json。旧版先移出 custom_nodes，避免两份同名插件一起加载。已有模型可复用。装了多个模型时，请选本次要测的那套。
 
@@ -16,8 +16,9 @@ WF-MAGI2 v4.0.0  |  Windows 测试回单
 • 30 系找 sage_fp16，40 和 50 系优先找 sage_fp8。默认 8 步时 SAGE 负责首尾，SOL 负责中间 6 步。有效序列小于 12288 或缺少兼容组件时可能只走常规路径。
 • 以本单结束时的 attention 汇总为准。两条分别看 accelerated 大于 0、native 为 0、partial 为 0、disabled 为 False。次数按层统计，通常比步数多。只看到开关或 active from step 无法证明全程都启用了加速。单独加速、常规或中途回退时照实写，其他项目照常记录。
 
-SM89 新版融合路径
-• RTX 4070 Ti 等 SM89 显卡搭配 INT4-ConvRot 时，查找每一步的 SM89 ConvRot tiles。记录 dense FP8、MoE FP8 和 QK-RoPE 的实际块数，某项为 0 时请附上相关提示。其他架构、模型格式或主动关闭后没有这行也正常。
+SM89 和 SM120 的 ConvRot 融合
+• SM120 搭配 INT4-ConvRot 时，首次采样注意看 SM120 ConvRot checks passed、check failed 或 check unavailable。记录结果，注明是否包含首次自检耗时。
+• SM89 和 SM120 查找每一步的 ConvRot tiles。记录 dense FP8、MoE FP8 和 QK-RoPE 的实际块数，某项为 0 时请附上相关提示。其他架构、模型格式或主动关闭后没有这行也正常。
 
 复制以下内容回传即可
 显卡及显存 ____   CPU ____   内存 ____   模型盘 ____   模型格式 ____
@@ -25,7 +26,8 @@ ComfyUI ____   Python ____   PyTorch / CUDA ____   工作流参数 ____   参考
 可用显存 ____   缓存上限 ____   专家缓存峰值 ____   命中批数 ____
 读盘模式 ____   直读量 ____   H2D ____   CPU 调度 ____
 SAGE ×____   SOL ×____   常规 ×____   回退或首条报错 ____
-SM89 融合（适用时） dense FP8 ____   MoE FP8 ____   QK-RoPE ____
+SM120 首次自检（适用时） 通过 ____   未通过或跳过 ____
+融合计数（适用时） dense FP8 ____   MoE FP8 ____   QK-RoPE ____
 采样用时 ____   整单用时 ____   帧数及音画表现 ____
 
 请附「上次」详情截图和实际出现的 attention 汇总，保留 accelerated、native、partial、disabled。只截相关行，遮掉本机路径、用户名、私有地址、素材名和密钥。无需发送完整日志或私人素材。

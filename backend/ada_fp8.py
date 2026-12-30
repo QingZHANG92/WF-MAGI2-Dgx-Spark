@@ -1,9 +1,14 @@
-"""Optional SM89 ConvRot path. Packed W4 tensors stay compressed in the reader."""
+"""ConvRot kernels for SM89 and runtime-checked SM120. Packed W4 tensors stay compressed in the reader."""
+import json
 import logging
 import os
+import subprocess
+import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
+from importlib import metadata
+from pathlib import Path
 from typing import NamedTuple
 
 import torch
@@ -14,25 +19,91 @@ if triton is not None:
     import triton.language as tl
 
 log = logging.getLogger(__name__)
+_FEATURES = frozenset(("dense FP8", "MoE FP8", "QK-RoPE"))
 _DISABLED = set()
 _ACTIVE = set()
-_COUNTS = ContextVar("sm89_counts", default=None)
+_COUNTS = ContextVar("convrot_counts", default=None)
+
+
+@lru_cache(maxsize=8)
+def _arch(device):
+    if device.type == "cuda" and not torch.version.hip:
+        return torch.cuda.get_device_capability(device)
+    return None
+
+
+def _label(device):
+    return "SM%d%d" % _arch(device)
+
+
+def _probe_sm120(device):
+    """Keep compiler crashes and CUDA errors during first-use checks out of ComfyUI."""
+    if getattr(sys, "frozen", False) or not sys.executable:
+        raise RuntimeError("no standalone Python interpreter")
+    if sys.platform == "win32":
+        installed = set()
+        for package in ("triton", "triton-windows"):
+            try:
+                installed.add((package, metadata.version(package)))
+            except metadata.PackageNotFoundError:
+                pass
+        if len(installed) > 1:
+            raise RuntimeError("both triton and triton-windows installed, check your Python environment")
+    script = Path(__file__).resolve().parents[1] / "check_convrot.py"
+    # Follow the host's site policy so user-installed wheels remain visible in
+    # a normal venv, without re-enabling them in an isolated portable build.
+    flags = ["-I"] if sys.flags.isolated else (["-s"] if sys.flags.no_user_site else [])
+    cmd = [sys.executable, *flags, "-B", "-X", "utf8", str(script), "--device", str(device.index)]
+    log.info("[WF-MAGI2] SM120 checking ConvRot on %s in a separate process", device)
+    child = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if child.returncode:
+        last = child.stderr.decode("utf-8", errors="replace").strip().splitlines()
+        detail = f" ({last[-1][:160]})" if last else ""
+        raise RuntimeError(f"check_convrot.py exited with code {child.returncode}{detail}")
+    result = json.loads(child.stdout.splitlines()[-1])
+    if (result["arch"] != [12, 0] or result["device"] != device.index
+            or result["torch"] != str(torch.__version__) or result["triton"] != triton.__version__):
+        raise RuntimeError("device or runtime mismatch")
+    passed, failed = result["passed"], result["failed"]
+    if (not isinstance(passed, dict) or not isinstance(failed, dict)
+            or passed.keys() & failed.keys() or passed.keys() | failed.keys() != _FEATURES):
+        raise RuntimeError("incomplete check_convrot.py result")
+    for name, reason in failed.items():
+        log.warning("[WF-MAGI2] SM120 %s check failed (%s), using original path", name, reason)
+    log.info("[WF-MAGI2] SM120 ConvRot checks passed: %s", ", ".join(passed) or "none")
+    return frozenset(passed)
 
 
 @lru_cache(maxsize=8)
 def _supported(device):
-    return (triton is not None and device.type == "cuda" and not torch.version.hip
-            and torch.cuda.get_device_capability(device) == (8, 9)
-            and hasattr(torch, "float8_e4m3fn") and hasattr(tl, "float8e4nv"))
+    if triton is None or not hasattr(torch, "float8_e4m3fn") or not hasattr(tl, "float8e4nv"):
+        return frozenset()
+    arch = _arch(device)
+    if arch == (8, 9):
+        return _FEATURES
+    if arch == (12, 0):
+        try:
+            return _probe_sm120(device)
+        except Exception as exc:
+            log.warning("[WF-MAGI2] SM120 ConvRot check unavailable (%s), keeping original path", exc)
+    return frozenset()
+
+
+def prepare(device):
+    if os.getenv("WF_MAGI2_ADA_FP8", "1") == "0":
+        return frozenset()
+    if device.type == "cuda" and device.index is None:
+        device = torch.device("cuda", torch.cuda.current_device())
+    return _supported(device)
 
 
 def enabled(device, feature):
-    return (_supported(device) and (device, feature) not in _DISABLED
-            and os.getenv("WF_MAGI2_ADA_FP8", "1") != "0")
+    return feature in prepare(device) and (device, feature) not in _DISABLED
 
 
 @contextmanager
-def step_counts():
+def step_counts(device):
     """Count successful tiles per sampling step without synchronizing the GPU."""
     counts = {}
     token = _COUNTS.set(counts)
@@ -41,8 +112,8 @@ def step_counts():
     finally:
         _COUNTS.reset(token)
     if counts:
-        log.info("[WF-MAGI2] SM89 ConvRot tiles | dense FP8 %d | MoE FP8 %d | QK-RoPE %d",
-                 counts.get("dense FP8", 0), counts.get("MoE FP8", 0), counts.get("QK-RoPE", 0))
+        log.info("[WF-MAGI2] %s ConvRot tiles | dense FP8 %d | MoE FP8 %d | QK-RoPE %d",
+                 _label(device), counts.get("dense FP8", 0), counts.get("MoE FP8", 0), counts.get("QK-RoPE", 0))
 
 
 def _active(device, feature):
@@ -52,14 +123,14 @@ def _active(device, feature):
     key = device, feature
     if key not in _ACTIVE:
         _ACTIVE.add(key)
-        log.info("[WF-MAGI2] SM89 %s active", feature)
+        log.info("[WF-MAGI2] %s %s active", _label(device), feature)
 
 
 def _disable(device, feature, exc):
     if isinstance(exc, torch.cuda.OutOfMemoryError):
         raise exc
     _DISABLED.add((device, feature))
-    log.warning("[WF-MAGI2] SM89 %s unavailable, using original path: %s", feature, exc)
+    log.warning("[WF-MAGI2] %s %s unavailable, using original path: %s", _label(device), feature, exc)
 
 
 if triton is not None:

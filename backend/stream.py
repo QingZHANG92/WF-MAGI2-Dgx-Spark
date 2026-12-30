@@ -697,6 +697,9 @@ class StreamingTransformer:
         if stats is not None:
             ram = stats.io.reserve(ram, options.prefetch, device, batch=options.experts_per_batch,
                                    experts=self.cfg.moe_config.num_experts, probe=self.files[stats.layers[0]+1])
+            if stats.io.format == "convrot_w4a4":
+                # Probe before allocating the first layer or starting reader threads.
+                ada_fp8.prepare(torch.device(device))
         flexible = (stats is not None and stats.expand_cache and stats.io.enabled
                     and stats.io.mode == "nvme_dynamic" and options.vram_cache_gb <= 4)
         self.cache = (HostCache(ram, options.vram_cache_gb, device, reserve_gb=6.75 if flexible else 8)
@@ -820,7 +823,7 @@ class StreamingTransformer:
                        and x.is_cuda and len(hidden) >= 65536)
         if self.options.attention_fn is not None:
             self.options.attention_fn.begin_step()
-        with sampler_cores(prefer_fast) as mask, ada_fp8.step_counts():
+        with sampler_cores(prefer_fast) as mask, ada_fp8.step_counts(x.device):
             if mask:
                 stats.fast_cpus = mask.bit_count()
             if mask and stats.step == 0:

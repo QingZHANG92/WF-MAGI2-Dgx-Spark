@@ -2,6 +2,13 @@
 
 本项目是基于 [MAGI-2](https://github.com/SandAI-org/MAGI-2) 与 [mesmerlord/ComfyUI-MAGI2Wrapper](https://github.com/mesmerlord/ComfyUI-MAGI2Wrapper/tree/21b07e123c0c3de81c5982f4e21851031812b0ef) 的非官方修改版。对照版本为 21b07e123c0c3de81c5982f4e21851031812b0ef。没有修改、分发或训练模型权重。
 
+## v4.1.0 · SM120 兼容更新
+
+- 为 SM120 增加 `check_convrot.py`。首次使用 INT4-ConvRot 时用独立进程检查稠密 FP8、MoE FP8 和 QK-RoPE，逐项与参考结果比对。自检崩溃、超时或运行环境不一致时沿用原路径。每台设备的结果只在本次进程中复用。
+- 更新 `backend/ada_fp8.py` 和 `backend/stream.py`。成功执行的块数按显卡架构和采样步记录。SM89 保留已有计算方式，其他权重格式和显卡的选择逻辑不变。继续支持 `WF_MAGI2_ADA_FP8=0`。
+- 保留按余量分配的读盘批量、缓存策略和独立的 SAGE、SOL 节点，不需要改工作流或重下模型。更新安装、检查说明和测试回单。
+- SM120 已完成目标架构离线编译，未在该架构上实测整片。4070 Ti 实测记录见 [同片测试](docs/benchmarks.md)。
+
 ## v4.0.0 · 4070 Ti 实测版
 
 - 新增 `backend/ada_fp8.py`，为 NVIDIA SM89 上的 `convrot_w4a4` 权重接入 FP8 计算。INT4 保持压缩存储，在 GPU 上按需展开。按头处理专家激活，融合分组矩阵乘、SwiGLU、旋转、路由加权和 FP32 累加中的相邻操作。

@@ -4,6 +4,12 @@
 
 本插件为非官方修改版，免费供非商业用途。请先阅读 [许可协议及附录 1](../LICENSE) 和 [分发须知](../下载页须知.txt)，特别是第 III 节和第 V.2 节。插件、ComfyUI 和模型权重需要分别准备。
 
+## 已经装过旧版
+
+等队列空闲后关闭 ComfyUI。用完整包更新时，先把旧插件移到 `custom_nodes` 外备份，再放入新目录。模型、输入素材和个人工作流留在原处。检查新插件目录里同时有 `check_convrot.py`、`backend/ada_fp8.py` 和 `backend/stream.py`，重启后继续使用原工作流。需要回退时，关闭程序，移出新版，把备份放回原处。
+
+SM120 首次使用 INT4-ConvRot 时会单独检查三项融合，无需另接节点。已经装好 Triton 的环境不要再叠装另一个发行包。请用 ComfyUI 所在环境核查 `python -m pip show triton triton-windows`。如有冲突，先确认实际使用的 Python 和匹配版本。[查看自检日志及停用方法](usage.md#查看融合加速)
+
 ## Windows 完整包
 
 1. 先确认现有 ComfyUI 能启动，且使用 NVIDIA 显卡。带依赖版含文本编码器相关 Python 包和 SAGE、SOL 的备用 wheel，不含 Python、ComfyUI、显卡驱动、PyTorch、Triton 或模型权重。
