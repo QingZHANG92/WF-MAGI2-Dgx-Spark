@@ -124,8 +124,8 @@ def main():
     device = torch.device("cuda", parser.parse_args().device)
     torch.cuda.set_device(device)
     arch = torch.cuda.get_device_capability(device)
-    if arch not in ((8, 9), (12, 0)) or fast.triton is None or torch.version.hip:
-        parser.error("Requires CUDA SM89 or SM120 and Triton")
+    if (arch != (8, 9) and arch not in fast.PROBED_ARCHES) or fast.triton is None or torch.version.hip:
+        parser.error("Requires CUDA SM89, SM120 or SM121 and Triton")
     torch.cuda.manual_seed(42)
     passed, failed = {}, {}
     for name, fn in [("dense FP8", dense), ("MoE FP8", moe), ("QK-RoPE", qk)]:

@@ -84,17 +84,50 @@ def encode_text(path, prompt, device, interrupt, *, progress, roots, references)
         return load_file(str(work / "encoding.safetensors"), device="cpu")["features"]
 
 
-def run_worker(work):
+def _worker_runtime():
+    """Use the same offline imports for the real encoder and the weight-free check."""
     os.environ.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", TRANSFORMERS_OFFLINE="1",
                       TOKENIZERS_PARALLELISM="false", DO_NOT_TRACK="1")
     sys.path.insert(0, str(PLUGIN))
-    from backend.local_runtime import private_site, windows_x64
+    from backend.local_runtime import LINUX_TEXT, linux_arm64, private_site, windows_x64
     if windows_x64():
         sys.path.insert(0, str(private_site("text")))
     else:
         import importlib.metadata as metadata
-        if not metadata.version("transformers").startswith("5.17.") or not metadata.version("gguf").startswith("0.19."):
-            raise RuntimeError("MAGI-2 text worker needs Transformers 5.17.x and GGUF 0.19.x outside Windows x64.")
+        if linux_arm64():
+            # -I ignores PYTHONPATH. Shadow only the conflicting packages inside this process.
+            sys.path.insert(0, str(private_site(LINUX_TEXT)))
+        for name, prefix in (("transformers", "5.17."), ("gguf", "0.19.")):
+            try:
+                found = metadata.version(name)
+            except metadata.PackageNotFoundError:
+                found = "missing"
+            if not found.startswith(prefix):
+                raise RuntimeError(f"MAGI-2 text worker needs {name} {prefix}x, found {found}. "
+                                   "See docs/install.md and run isolated_encode.py --check.")
+
+
+def _check_worker():
+    from importlib import metadata
+    from importlib.util import find_spec
+    from transformers import (AutoImageProcessor, AutoProcessor, AutoTokenizer, AutoVideoProcessor,
+                              Qwen3_5Config, Qwen3_5Model, Qwen3_5TextConfig)
+    from transformers.models.qwen3_5.modeling_qwen3_5 import (
+        Qwen3_5TextModel, Qwen3_5TextRotaryEmbedding, Qwen3_5VisionModel, Qwen3_5VisionRotaryEmbedding)
+    from transformers.models.qwen3_vl.processing_qwen3_vl import Qwen3VLProcessor
+    from transformers.models.qwen3_vl.video_processing_qwen3_vl import smart_resize
+    from transformers.video_utils import VideoMetadata
+    from backend import text, qwen_gguf
+    import gguf
+    import torch
+
+    for name in ("torch", "gguf", "transformers", "tokenizers", "huggingface_hub"):
+        print(name, metadata.version(name), find_spec(name).origin)
+    print("Qwen3.5 text/vision and Qwen3-VL processor imports OK (no weights loaded).")
+
+
+def run_worker(work):
+    _worker_runtime()
     import torch
     from safetensors.torch import save_file
     from backend.text import encode_text as upstream_encode
@@ -124,5 +157,9 @@ def run_worker(work):
 
 
 if __name__ == "__main__":
-    run_worker(Path(sys.argv[1]))
+    if sys.argv[1:] == ["--check"]:
+        _worker_runtime()
+        _check_worker()
+    else:
+        run_worker(Path(sys.argv[1]))
 

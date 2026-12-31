@@ -22,6 +22,24 @@ def windows_x64():
             and sys.maxsize > 2**32 and not sysconfig.get_config_var("Py_GIL_DISABLED"))
 
 
+LINUX_TEXT = "text_linux_aarch64"
+
+
+def linux_arm64():
+    return sys.platform == "linux" and platform.machine().lower() in {"aarch64", "arm64"}
+
+
+def check_linux_wheels(manifest):
+    from packaging.tags import sys_tags
+    from packaging.utils import parse_wheel_filename
+
+    compatible = set(sys_tags())
+    for name in manifest:
+        if not linux_arm64() or not compatible.intersection(parse_wheel_filename(name)[3]):
+            raise ImportError(f"WF-MAGI2: {name} is incompatible with {sysconfig.get_platform()} "
+                              f"and {sys.implementation.cache_tag}")
+
+
 def private_site(group):
     """Publish a per-user cache only after every wheel verifies."""
     groups = json.loads((VENDOR / "wheels.json").read_text("utf-8"))
@@ -32,7 +50,12 @@ def private_site(group):
             raise ImportError("WF-MAGI2 text encoding supports standard CPython 3.10 to 3.14 on Windows x64.")
         manifest.update(groups[version])
     stamp = sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
-    base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "WF-MAGI2-Auto"
+    if group == LINUX_TEXT:
+        check_linux_wheels(manifest)
+        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "wf-magi2"
+        base /= sys.implementation.cache_tag
+    else:
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "WF-MAGI2-Auto"
     site = base / (group + "-" + stamp[:16])
     marker = site / ".complete"
     if marker.is_file() and marker.read_text("ascii") == stamp:
@@ -51,11 +74,13 @@ def private_site(group):
             sol = group.startswith("sol")
             path = (VENDOR / "sol" if sol else VENDOR) / name
             if not path.is_file():
+                if group == LINUX_TEXT:
+                    raise ImportError(f"Missing {name}. Run {sys.executable} fetch_wheels.py in {VENDOR.parent}.")
                 raise ImportError(f"Missing {name}. Use the full WF-MAGI2 Windows package or run "
                                   "fetch_wheels.py once with ComfyUI's Python.")
             content = path.read_bytes()
             if sha256(content).hexdigest() != digest:
-                raise ValueError(f"Damaged MAGI-2 wheel: {name}. Extract the complete archive again.")
+                raise ValueError(f"Damaged MAGI-2 wheel: {name}. Run fetch_wheels.py again.")
             with zipfile.ZipFile(io.BytesIO(content)) as wheel:
                 for item in wheel.infolist():
                     if (item.filename.startswith("/") or ".." in item.filename.split("/")
@@ -80,12 +105,14 @@ def sage_core():
     if "sageattention" in sys.modules or importlib.util.find_spec("sageattention") is not None:
         from sageattention import core
         return core
+    if not windows_x64():
+        raise ImportError("SageAttention is not installed in the host environment")
     import torch
     from packaging.version import Version
 
     # This post6 wheel uses both CPython abi3 and the stable LibTorch ABI.
     # Keep the distribution's CUDA build and GPU/kernel checks independent.
-    if (not windows_x64() or torch.version.cuda != "13.0"
+    if (torch.version.cuda != "13.0"
             or Version(torch.__version__.split("+", 1)[0]) < Version("2.10")):
         raise ImportError("Bundled SageAttention needs Windows x64, standard CPython 3.10+, "
                           "PyTorch 2.10+ and CUDA 13.0")

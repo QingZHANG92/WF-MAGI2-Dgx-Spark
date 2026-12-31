@@ -1,4 +1,4 @@
-"""ConvRot kernels for SM89 and runtime-checked SM120. Packed W4 tensors stay compressed in the reader."""
+"""ConvRot kernels for SM89 and runtime-checked SM120/SM121."""
 import json
 import logging
 import os
@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 import torch
 
+from . import cuda_device_fault
 from .grouped import triton, _h16
 
 if triton is not None:
@@ -20,6 +21,7 @@ if triton is not None:
 
 log = logging.getLogger(__name__)
 _FEATURES = frozenset(("dense FP8", "MoE FP8", "QK-RoPE"))
+PROBED_ARCHES = ((12, 0), (12, 1))
 _DISABLED = set()
 _ACTIVE = set()
 _COUNTS = ContextVar("convrot_counts", default=None)
@@ -36,7 +38,7 @@ def _label(device):
     return "SM%d%d" % _arch(device)
 
 
-def _probe_sm120(device):
+def _probe_blackwell(device):
     """Keep compiler crashes and CUDA errors during first-use checks out of ComfyUI."""
     if getattr(sys, "frozen", False) or not sys.executable:
         raise RuntimeError("no standalone Python interpreter")
@@ -54,7 +56,7 @@ def _probe_sm120(device):
     # a normal venv, without re-enabling them in an isolated portable build.
     flags = ["-I"] if sys.flags.isolated else (["-s"] if sys.flags.no_user_site else [])
     cmd = [sys.executable, *flags, "-B", "-X", "utf8", str(script), "--device", str(device.index)]
-    log.info("[WF-MAGI2] SM120 checking ConvRot on %s in a separate process", device)
+    log.info("[WF-MAGI2] %s checking ConvRot on %s in a separate process", _label(device), device)
     child = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if child.returncode:
@@ -62,7 +64,7 @@ def _probe_sm120(device):
         detail = f" ({last[-1][:160]})" if last else ""
         raise RuntimeError(f"check_convrot.py exited with code {child.returncode}{detail}")
     result = json.loads(child.stdout.splitlines()[-1])
-    if (result["arch"] != [12, 0] or result["device"] != device.index
+    if (result["arch"] != list(_arch(device)) or result["device"] != device.index
             or result["torch"] != str(torch.__version__) or result["triton"] != triton.__version__):
         raise RuntimeError("device or runtime mismatch")
     passed, failed = result["passed"], result["failed"]
@@ -70,8 +72,8 @@ def _probe_sm120(device):
             or passed.keys() & failed.keys() or passed.keys() | failed.keys() != _FEATURES):
         raise RuntimeError("incomplete check_convrot.py result")
     for name, reason in failed.items():
-        log.warning("[WF-MAGI2] SM120 %s check failed (%s), using original path", name, reason)
-    log.info("[WF-MAGI2] SM120 ConvRot checks passed: %s", ", ".join(passed) or "none")
+        log.warning("[WF-MAGI2] %s %s check failed (%s), using original path", _label(device), name, reason)
+    log.info("[WF-MAGI2] %s ConvRot checks passed: %s", _label(device), ", ".join(passed) or "none")
     return frozenset(passed)
 
 
@@ -82,11 +84,11 @@ def _supported(device):
     arch = _arch(device)
     if arch == (8, 9):
         return _FEATURES
-    if arch == (12, 0):
+    if arch in PROBED_ARCHES:
         try:
-            return _probe_sm120(device)
+            return _probe_blackwell(device)
         except Exception as exc:
-            log.warning("[WF-MAGI2] SM120 ConvRot check unavailable (%s), keeping original path", exc)
+            log.warning("[WF-MAGI2] %s ConvRot check unavailable (%s), keeping original path", _label(device), exc)
     return frozenset()
 
 
@@ -108,7 +110,7 @@ def step_counts(device):
     counts = {}
     token = _COUNTS.set(counts)
     try:
-        yield
+        yield counts
     finally:
         _COUNTS.reset(token)
     if counts:
@@ -127,7 +129,7 @@ def _active(device, feature):
 
 
 def _disable(device, feature, exc):
-    if isinstance(exc, torch.cuda.OutOfMemoryError):
+    if isinstance(exc, torch.cuda.OutOfMemoryError) or cuda_device_fault(exc):
         raise exc
     _DISABLED.add((device, feature))
     log.warning("[WF-MAGI2] %s %s unavailable, using original path: %s", _label(device), feature, exc)

@@ -18,7 +18,7 @@ from pathlib import Path
 import torch
 from safetensors import safe_open
 
-from . import compute_dtype
+from . import allow_pinned_memory, compute_dtype, integrated_cuda
 from .unpack import fast_unpack
 
 _GIB = 1024**3
@@ -318,6 +318,7 @@ class HostCache:
     def __init__(self, budget_gb, vram_gb=0, device="cpu", *, reserve_gb=8):
         self.remaining = int(budget_gb * _GIB)
         self.device = torch.device(device)
+        self.shared = integrated_cuda(self.device)
         self.vram_remaining = self.vram_guard = 0
         if vram_gb and self.device.type == "cuda":
             headroom = _cuda_headroom(self.device) - reserve_gb * _GIB
@@ -344,6 +345,12 @@ class HostCache:
             return value
         if self.frozen or value.nbytes < _MIN_CACHE_BYTES:
             return value
+        if self.shared and _host_headroom() < value.nbytes:
+            # Another process may have consumed the shared pool since plan_clip.
+            self.frozen = True
+            self.remaining = self.vram_remaining = 0
+            logging.getLogger(__name__).warning("Stopping MAGI-2 cache growth to preserve unified memory")
+            return value
         if (self.vram_guard and value.nbytes <= self.vram_remaining
                 and _cuda_headroom(self.device) < self.vram_guard + value.nbytes):
             self.vram_remaining = 0
@@ -359,7 +366,7 @@ class HostCache:
                 logging.getLogger(__name__).warning("Stopping MAGI-2 VRAM cache growth")
         if value.nbytes > self.remaining:
             return value
-        if _host_headroom() < value.nbytes:
+        if not self.shared and _host_headroom() < value.nbytes:
             logging.getLogger(__name__).warning("Stopping MAGI-2 host cache growth to preserve free RAM")
             # A later, smaller tensor can still fit in the GPU cache.
             self.remaining = 0
@@ -1081,7 +1088,7 @@ class ShardWarmer:
 
 
 class PinnedStaging:
-    """Two-slot reusable pinned host slab for BankReader H2D copies.
+    """Two-slot host staging for BankReader H2D copies, pinned where permitted.
 
     Avoids per-span cudaHostAlloc/free churn while keeping pinned RAM bounded
     to two expert batches across the entire sampling run. Uses bounded C
@@ -1131,13 +1138,14 @@ class PinnedStaging:
         slab = self._slabs[slot]
         if total and not self._pageable and (slab is None or slab.numel() < total):
             try:
-                slab = torch.empty(total, dtype=torch.uint8, device='cpu', pin_memory=True)
+                # Keep Linux pread and slab reuse even with host pinning disabled.
+                slab = torch.empty(total, dtype=torch.uint8, device='cpu', pin_memory=allow_pinned_memory(device))
                 self._slabs[slot] = slab
             except (RuntimeError, MemoryError) as error:
                 self._clear_buffers()
                 self._pageable = True
                 logging.getLogger(__name__).warning(
-                    "MAGI-2 could not pin the transfer buffer. Using pageable copies: %s", error)
+                    "MAGI-2 could not allocate a transfer buffer. Using pageable copies: %s", error)
         if self._pageable:
             with torch.cuda.device(device), torch.cuda.stream(stream):
                 out = tuple([t.to(device, non_blocking=False) for t in group] for group in groups)
@@ -1208,7 +1216,7 @@ class PinnedStaging:
         for off, t in fallback_copies:
             slab[off:off + t.nbytes].view(t.dtype).view(t.shape).copy_(t)
         with torch.cuda.device(device), torch.cuda.stream(stream):
-            gpu_slab = slab[:offset].to(device, non_blocking=True) if offset else None
+            gpu_slab = slab[:offset].to(device, non_blocking=slab.is_pinned()) if offset else None
             out = tuple(
                 [
                     gpu_slab[off:off + nb].view(dtype).view(shape) if staged
@@ -1304,7 +1312,7 @@ class BankReader:
 
     def _transfer(self, span):
         a, b = span
-        pin = self.stream is not None and not self._on_device
+        pin = self.stream is not None and not self._on_device and allow_pinned_memory(self.device)
         return tuple([t.to(self.device, non_blocking=pin) for t in bank.read(a, b, pin)]
                      for bank in (self.gate, self.down))
 

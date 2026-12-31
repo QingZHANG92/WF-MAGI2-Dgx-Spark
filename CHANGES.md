@@ -2,6 +2,13 @@
 
 本项目是基于 [MAGI-2](https://github.com/SandAI-org/MAGI-2) 与 [mesmerlord/ComfyUI-MAGI2Wrapper](https://github.com/mesmerlord/ComfyUI-MAGI2Wrapper/tree/21b07e123c0c3de81c5982f4e21851031812b0ef) 的非官方修改版。对照版本为 21b07e123c0c3de81c5982f4e21851031812b0ef。没有修改、分发或训练模型权重。
 
+## DGX Spark · Linux ARM64 适配
+
+- 隔离文本编码子进程的三个冲突依赖，复用 ComfyUI 的 PyTorch 和 GGUF。新增离线导入检查和同级仓库软链接的模型路径识别。
+- GB10 的内存与显存缓存共用预算。Linux 保留分片预读，遵循 ComfyUI 的锁页设置。
+- SM121 按项检查稠密 FP8、MoE FP8 和 QK-RoPE。按实际接口选择 SAGE 和 SOL，失败时保留可用路径。
+- 新增 [无权重验收方法](docs/install.md#无权重检查) 和 `tests/` 下的测试。本次未运行工作流。
+
 ## v4.1.0 · SM120 兼容更新
 
 - 为 SM120 增加 `check_convrot.py`。首次使用 INT4-ConvRot 时用独立进程检查稠密 FP8、MoE FP8 和 QK-RoPE，逐项与参考结果比对。自检崩溃、超时或运行环境不一致时沿用原路径。每台设备的结果只在本次进程中复用。

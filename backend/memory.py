@@ -6,7 +6,7 @@ import math
 
 import torch
 
-from . import compute_dtype, turing
+from . import allow_pinned_memory, compute_dtype, integrated_cuda, turing
 from .weights import Swap, _GIB, _available_ram, _canonical_device, _cuda_headroom
 
 log = logging.getLogger(__name__)
@@ -37,7 +37,7 @@ def residual_buffer(x, width, swap):
                           f"{free / _GIB:.2f} GiB available")
     host = torch.empty((len(x), width), dtype=compute_dtype(x.device), device="cpu")
     pinned = False
-    if free >= size + 4 * _GIB and hasattr(model_management, "unpin_memory"):
+    if free >= size + 4 * _GIB and hasattr(model_management, "unpin_memory") and allow_pinned_memory(x.device):
         try:
             pinned = model_management.pin_memory(host, evict_active=False)
         except (AttributeError, TypeError, RuntimeError, OSError) as error:
@@ -102,12 +102,13 @@ def _direct(options, retain):
     return stats is not None and stats.io.enabled and options.prefetch and not retain
 
 
-def fit_limits(options, tokens, ram_gib, vram_gib, *, retain=False):
+def fit_limits(options, tokens, ram_gib, vram_gib, *, retain=False, shared=False):
     """Choose upper bounds from reclaimable memory, including any reusable cache."""
     reserve = activation_reserve(tokens) + (4 if retain else 0)
     # Leave space for the desktop, codec and allocator fragmentation. Keep
     # two streamed shards' worth of file cache on machines which can afford it.
-    ram = _floor_gib(min(ram_gib * .85, ram_gib - max(12, min(ram_gib / 2, 26))))
+    host_reserve = max(12, min(ram_gib / 2, 26))
+    ram = _floor_gib(min(ram_gib * .85, ram_gib - host_reserve))
     direct = _direct(options, retain)
     dynamic = direct and options.expert_stats.io.mode == "nvme_dynamic"
     if dynamic:
@@ -133,7 +134,19 @@ def fit_limits(options, tokens, ram_gib, vram_gib, *, retain=False):
     ram = min(ram, options.ram_cache_gb)
     vram = min(vram, options.vram_cache_gb)
 
-    spare = vram_gib - vram - tokens * 112 / 1024**2
+    if shared:
+        # Both caches occupy the same DRAM. Prefer device-resident weights
+        # to avoid staging another copy, but keep the CUDA allocator cap.
+        budget = _floor_gib(ram_gib - host_reserve - reserve)
+        vram = min(vram, budget)
+        ram = min(ram, budget - vram)
+        log.info("MAGI-2 unified memory: %.2f GiB total cache budget, %.2f GiB reserved",
+                 budget, host_reserve + reserve)
+
+    spare = vram_gib - vram
+    if shared:
+        spare = min(spare, ram_gib - ram - vram)
+    spare -= tokens * 112 / 1024**2
     experts, chunk = _batch_limits(vram_gib, spare, tokens)
     if (dynamic and stats.expand_cache and 10 <= vram_gib < 13
             and ram_gib >= 14 and tokens <= 32768 and spare >= 4.5):
@@ -149,14 +162,16 @@ def fit_limits(options, tokens, ram_gib, vram_gib, *, retain=False):
 
 def plan_clip(options, tokens, device, session=None):
     target = _canonical_device(device)
+    shared = integrated_cuda(target)
     cpu, gpu = session.retained_gib(target) if session else (0, 0)
-    ram_gib = _available_ram() / _GIB + cpu
+    # Reclaim retained allocations once in each constraint they count against.
+    ram_gib = _available_ram() / _GIB + cpu + (gpu if shared else 0)
     vram_gib = _cuda_headroom(target) / _GIB + gpu if target.type == "cuda" else 0
     if target.type == "cuda" and torch.cuda.is_available() and not torch.version.hip:
         major, minor = torch.cuda.get_device_capability(target)
         total = torch.cuda.get_device_properties(target).total_memory / _GIB
-        log.info("[WF-MAGI2] SM%d%d | %.1f GiB VRAM total | %.1f GiB available | %.1f GiB RAM available",
-                 major, minor, total, vram_gib, ram_gib)
+        log.info("[WF-MAGI2] SM%d%d | %.1f GiB %s | %.1f GiB CUDA headroom | %.1f GiB RAM available",
+                 major, minor, total, "unified memory" if shared else "VRAM", vram_gib, ram_gib)
     if turing(target):
         # PyTorch's portable unpacker uses more transient memory than the fused BF16 kernel.
         log.info("[WF-MAGI2] SM75 experimental | FP16 sampler, native attention, PyTorch expert projections")
@@ -178,7 +193,7 @@ def plan_clip(options, tokens, device, session=None):
             options = replace(options, token_chunk=min(1024, options.token_chunk))
         else:
             options = replace(options, vram_cache_gb=0, token_chunk=min(256, options.token_chunk))
-    safe = fit_limits(options, tokens, ram_gib, vram_gib, retain=session is not None)
+    safe = fit_limits(options, tokens, ram_gib, vram_gib, retain=session is not None, shared=shared)
     if session is not None and cpu + gpu > 0:
         # Keep a warm session through small increases in available memory.
         # Shrinking limits always take precedence, even for one 128 MiB step.

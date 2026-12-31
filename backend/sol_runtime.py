@@ -67,8 +67,11 @@ def sol_backend(device):
             cuda._C.sol_attn_plan(1, 256, 1, token_aug=0)
             log.info("[WF-MAGI2] SOL: host comfy-kitchen %s", getattr(comfy_kitchen, "__version__", ""))
             return cuda.sol_attn, cuda._C.sol_attn_plan
-    except (ImportError, OSError, AttributeError, TypeError):
-        pass
+    except (ImportError, OSError, AttributeError, TypeError) as exc:
+        if not windows_x64():
+            raise ImportError(f"Host comfy-kitchen SOL unavailable on {arch}: {exc}") from exc
+    if not windows_x64():
+        raise ImportError(f"Host comfy-kitchen does not provide SOL CUDA kernels for {arch}")
     # Only load the private wheel where its CUDA images can execute.
     if arch not in ("sm80", "sm86", "sm87", "sm89", "sm100", "sm103", "sm120", "sm121"):
         raise ImportError(f"No bundled SOL image for {arch}")

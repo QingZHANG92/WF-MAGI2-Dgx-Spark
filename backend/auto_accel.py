@@ -5,6 +5,8 @@ from importlib.util import find_spec
 import logging
 import sys
 
+from . import cuda_device_fault
+
 log = logging.getLogger(__name__)
 
 
@@ -15,8 +17,8 @@ def startup():
         except (ImportError, OSError, ValueError, AttributeError):
             return "unknown"
 
-    log.info("[WF-MAGI2] registered | dynamic expert I/O, cache and CPU scheduling | "
-             "SAGE and SOL selected by nodes | SageAttention=%s (bundled Windows fallback) | comfy-kitchen/SOL=%s | Triton=%s | "
+    log.info("[WF-MAGI2] registered | SAGE and SOL selected by nodes | "
+             "SageAttention=%s | comfy-kitchen/SOL=%s | Triton=%s | "
              "kernel checks at sampling | 720p tiles default OFF",
              state("sageattention"), state("comfy_kitchen"), state("triton"))
 
@@ -62,6 +64,8 @@ def linked_attention(device, tokens, steps, *, sage, sol):
             return callable(kernel(mode, device))
         except Exception as error:
             # Probe optional packages here. Sampling errors are handled separately.
+            if cuda_device_fault(error):
+                raise
             log.warning("[WF-MAGI2] %s unavailable (%s): %.180s", mode, type(error).__name__, error)
             return False
 
@@ -83,6 +87,9 @@ def clip_options(swap, device, grid, tokens, steps, first_frame, retained, *,
     if expert_io == "auto":
         expert_io = ("nvme_dynamic" if sys.platform == "win32" and device.type == "cuda"
                      and swap.prefetch and not retained else "standard")
+    elif sys.platform != "win32" and expert_io != "standard":
+        log.warning("[WF-MAGI2] %s requires Windows, using standard shard I/O", expert_io)
+        expert_io = "standard"
     elif retained and expert_io != "standard":
         raise ValueError("MAGI-2: turn off keep_cache for explicit NVMe streaming.")
     if retained or swap.dmd2 is not None:

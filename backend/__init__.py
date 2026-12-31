@@ -2,6 +2,32 @@
 GENERATION_FPS = (12.5, 20.0, 25.0)
 
 
+def integrated_cuda(device):
+    """NVIDIA integrated GPUs allocate from system RAM, including GB10."""
+    import torch
+    if torch.device(device).type != "cuda" or torch.version.hip:
+        return False
+    props = torch.cuda.get_device_properties(device)
+    if hasattr(props, "is_integrated"):
+        return bool(props.is_integrated)
+    return (props.major, props.minor) == (12, 1)
+
+
+def cuda_device_fault(exc):
+    """Context failures can surface in a later, unrelated optional kernel."""
+    message = str(exc).lower()
+    return any(reason in message for reason in (
+        "illegal memory access", "device-side assert", "misaligned address",
+        "unspecified launch failure", "device has been lost", "context is destroyed"))
+
+
+def allow_pinned_memory(device):
+    # Standalone checks must not import ComfyUI or initialize another device.
+    import sys
+    mm = sys.modules.get("comfy.model_management")
+    return not getattr(mm, "DISABLE_PINNED_MEMORY", False) and not integrated_cuda(device)
+
+
 def turing(device):
     """Turing can store BF16 data but cannot run native BF16 tensor-core GEMMs."""
     import torch

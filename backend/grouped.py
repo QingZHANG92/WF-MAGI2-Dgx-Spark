@@ -9,6 +9,8 @@ from operator import index
 
 import torch
 
+from . import allow_pinned_memory
+
 log = logging.getLogger(__name__)
 
 try:
@@ -271,8 +273,9 @@ class _Groups:
                 end = offset + count
                 tiles.extend((start, end, i) for start in range(offset, end, self.bm))
                 offset = end
-            tab = torch.tensor(tiles, dtype=torch.int32, device="cpu", pin_memory=True)
-            self.table = tab.to(device, non_blocking=True)
+            pin = allow_pinned_memory(device)
+            tab = torch.tensor(tiles, dtype=torch.int32, device="cpu", pin_memory=pin)
+            self.table = tab.to(device, non_blocking=pin)
             self.stream = stream
         return self.table
 

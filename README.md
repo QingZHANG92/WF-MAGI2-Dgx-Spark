@@ -5,7 +5,13 @@
 > **非官方修改版，免费供非商业用途。** Copyright © 2026 SANDAI PTE. LIMITED. All rights reserved.<br>
 > 使用和分发须遵守 [MAGI Model Community License Agreement v1.0 全文](LICENSE) 及附录 1。第 III 节要求商业使用许可材料、衍生模型或输出前，另行签署书面商业许可并取得明确授权。第 V.2 节限制使用上述材料及输出开发或改进其他 AI 模型，包括为此批量调用或制作训练数据。例外以协议原文为准。请一并阅读 [分发须知](下载页须知.txt)、[NOTICE](NOTICE) 和 [改动说明](CHANGES.md)。
 
-**[下载 Windows 完整插件包](https://github.com/Work-Fisher/WF-MAGI2/releases/latest/download/WF-MAGI2-Windows-x64.zip)**　·　[示例工作流](example_workflows/WF-MAGI2.json)　·　[部署指南](docs/install.md)　·　[实测记录](docs/benchmarks.md)
+**[DGX Spark 安装与无权重检查](docs/install.md#dgx-spark)**　·　[上游 Windows 完整包](https://github.com/Work-Fisher/WF-MAGI2/releases/latest/download/WF-MAGI2-Windows-x64.zip)　·　[示例工作流](example_workflows/WF-MAGI2.json)　·　[上游实测记录](docs/benchmarks.md)
+
+## DGX Spark 适配
+
+Linux ARM64 版沿用 ComfyUI 的 Python、PyTorch 和 GGUF。文本编码子进程单独加载 Transformers 5.17.0、tokenizers 和 huggingface-hub。GB10 的 CPU 和 GPU 共用内存，插件合并计算两类缓存的上限，并保留 Linux 分片预读。
+
+本机已验证 11 个节点注册、Qwen 依赖导入、SM121 上的三项 ConvRot 自检和 SOL 合成张量计算。现有 SageAttention 1.0.6 缺少 FP8 接口，符合条件的中间步可用 SOL，其余使用原生注意力。尚未使用模型权重运行工作流。下方的示例视频和耗时来自上游。
 
 [![山风凉 · 点击查看 10 秒原生视频](docs/demo.gif)](docs/examples/courtyard-sm89.mp4)
 
@@ -30,7 +36,7 @@
 
 两次各跑一条。只看采样更接近这次改动的效果。两次的空闲内存不同，公共矩阵缓存上限为 2.75 和 4.25 GiB，整单用时也受编码影响。[逐步耗时、运行环境和限制](docs/benchmarks.md)
 
-## 怎么装
+## Windows 安装
 
 1. 先准备能正常运行的 Windows x64 版 ComfyUI、NVIDIA 显卡、CUDA 版 PyTorch 和匹配的 Triton。实测环境是 Python 3.12、PyTorch 2.10.0+cu130、triton-windows 3.6。
 2. 从 [Releases（版本下载页）](https://github.com/Work-Fisher/WF-MAGI2/releases/latest) 下载 **WF-MAGI2-Windows-x64.zip**。解压后把 `WF-MAGI2` 整个文件夹放进 `ComfyUI/custom_nodes/`。确认能找到 `ComfyUI/custom_nodes/WF-MAGI2/__init__.py`。GitHub 的 Source code 和 Code → Download ZIP 是源码版，需另行[补齐依赖](docs/install.md#源码安装)。
@@ -64,9 +70,9 @@
 
 ## 怎么看加速有没有生效
 
-- **权重传输**。硬盘是总仓，内存是中转站，显存是前线。前线用着上一批，下一批已经在路上。日志里找 `nvme_dynamic`，再看 `direct reads` 和 `H2D` 是否有实际读盘和传输量。
+- **权重传输**。Linux 查看 `standard` 和预读日志，DGX Spark 还会打印 `unified memory` 总缓存预算。Windows 直读模式查看 `nvme_dynamic`、`direct reads` 和 `H2D`。
 - **SAGE 与 SOL**。两者都能用时，8 步里 SAGE 负责首尾，SOL 负责中间 6 步。看采样器下方的上次统计，本次为 `SAGE ×80 / SOL ×240`。其中一个组件不可用时可单独关掉。
-- **ConvRot 融合**。在 SM89、SM120 上看每步的 `ConvRot tiles`。后面三项计数表示实际完成的计算块数，和 SAGE、SOL 次数分开。FP8 有舍入误差，同一种子的表情、动作和声音可能变化。[如何单独关闭融合](docs/usage.md#关闭本次-fp8-优化)
+- **ConvRot 融合**。在 SM89、SM120、SM121 上看每步的 `ConvRot tiles`。后面三项计数表示实际完成的计算块数，和 SAGE、SOL 次数分开。FP8 有舍入误差，同一种子的表情、动作和声音可能变化。[如何单独关闭融合](docs/usage.md#关闭本次-fp8-优化)
 - **720p**。短边达到 720 像素时可手动开分块，把部分中间数据暂存在内存。它可能增加用时。12 GB 显存建议先试短片，3 秒成功不能推算 10 秒也能跑完。
 
 ## 更多视频案例

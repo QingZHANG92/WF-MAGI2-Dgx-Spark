@@ -49,12 +49,20 @@ def fetch(path, digest):
 
 
 def main():
+    sys.path.insert(0, str(VENDOR.parent))
+    from backend.local_runtime import LINUX_TEXT, check_linux_wheels, linux_arm64
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--all", action="store_true", help="Prepare all Windows x64 CPython 3.10-3.14 wheels.")
     parser.add_argument("--check", action="store_true", help="Verify local files only. Never use the network.")
     args = parser.parse_args()
     groups = json.loads((VENDOR / "wheels.json").read_text(encoding="utf-8"))
-    if not args.all:
+    if args.all:
+        groups.pop(LINUX_TEXT, None)  # --all builds the upstream Windows distribution.
+    elif linux_arm64():
+        check_linux_wheels(groups[LINUX_TEXT])
+        groups = {LINUX_TEXT: groups[LINUX_TEXT]}
+    else:
         if (sys.platform != "win32" or sysconfig.get_platform() != "win-amd64"
                 or sys.implementation.name != "cpython" or sysconfig.get_config_var("Py_GIL_DISABLED")
                 or not (3, 10) <= sys.version_info[:2] <= (3, 14)):
@@ -79,7 +87,7 @@ def main():
                 errors += 1
                 print("FAILED", name, error, file=sys.stderr)
     if errors:
-        raise SystemExit(f"{errors} file(s) unavailable. Check your connection or use the full Windows archive.")
+        raise SystemExit(f"{errors} file(s) unavailable. Run fetch_wheels.py without --check to retry.")
     print("Verified. No system packages were installed.")
 
 

@@ -544,7 +544,8 @@ def encode_text(path, prompt, device, interrupt=lambda: None, *, progress=None, 
         import transformers
         from transformers import AutoTokenizer, Qwen3_5Config, Qwen3_5TextConfig
     except ImportError as exc:
-        raise RuntimeError(f"Install transformers=={TRANSFORMERS_VERSION} in the ComfyUI environment.") from exc
+        raise RuntimeError(f"Check the MAGI-2 text worker dependencies (transformers=={TRANSFORMERS_VERSION}). "
+                           "See docs/install.md and run isolated_encode.py --check.") from exc
     if transformers.__version__ != TRANSFORMERS_VERSION:
         logging.getLogger(__name__).warning("Using transformers %s. MAGI-2 was tested with %s.",
                                             transformers.__version__, TRANSFORMERS_VERSION)

@@ -4,7 +4,57 @@
 
 本插件为非官方修改版，免费供非商业用途。请先阅读 [许可协议及附录 1](../LICENSE) 和 [分发须知](../下载页须知.txt)，特别是第 III 节和第 V.2 节。插件、ComfyUI 和模型权重需要分别准备。
 
-## 已经装过旧版
+## DGX Spark
+
+以下命令适用于 Linux ARM64。已验证的环境为 GB10（SM121）、CPython 3.13、PyTorch 2.14.1+cu130、Triton 3.8.0、GGUF 0.19.0 和 safetensors 0.8.0。沿用已有的 ComfyUI、torchvision、filelock、packaging 及音视频依赖。
+
+### 准备私有依赖
+
+在现有 Conda 环境执行。下面的路径对应仓库与 ComfyUI 同级的目录结构。软链接已经存在时，只需确认它指向本仓库。
+
+~~~bash
+conda activate comfyui
+cd "$HOME/workspace/WF-MAGI2-Dgx-Spark"
+readlink -f "$HOME/workspace/ComfyUI/custom_nodes/WF-MAGI2-Dgx-Spark"
+python -I -B fetch_wheels.py
+~~~
+
+首次部署若尚未创建链接，可在仓库根目录执行 `ln -s "$PWD" "$HOME/workspace/ComfyUI/custom_nodes/WF-MAGI2-Dgx-Spark"`。同一插件只保留一个入口。
+
+`fetch_wheels.py` 按 [Linux ARM64 清单](../vendor/wheels.json) 从 PyPI 获取三个 wheel 并校验 SHA-256。文件位于 `vendor/`，不纳入 Git。离线部署可复制已校验的三个 wheel。不要使用 `--all`，该参数用于打包 Windows 发行版。
+
+编码子进程用 `-I` 启动。它在用户缓存下按 Python 版本和清单摘要展开依赖，仅在本进程内优先加载 Transformers 5.17.0、tokenizers 0.23.1 和 huggingface-hub 1.15.0。主进程继续用原来的 Transformers，两个进程共用 Conda 的 PyTorch 和 GGUF。插件导入时不会联网安装软件。
+
+### 无权重检查
+
+在仓库根目录执行。首次运行 Triton 可能需要编译内核。这些命令不会运行工作流或下载、加载模型。
+
+~~~bash
+python -I -B fetch_wheels.py --check
+python -I -B isolated_encode.py --check
+python -I -B check_convrot.py --device 0
+python -B -m unittest discover -s tests -v
+~~~
+
+- 依赖检查会列出版本和路径。若 wheel 缺失或校验失败，重新执行 `fetch_wheels.py`。若共享依赖版本不匹配，先检查 `which python` 和当前环境。
+- ConvRot 检查按项给出误差和失败原因。单项失败只停用该项。进程超时、设备不符或结果不完整时，三项均回到原计算。手动检查不会改变已有 ComfyUI 进程的状态。
+- 单元测试用空模型目录和示例 JSON 验证接口，用临时文件、模拟值和合成张量检查读盘、内存及算子。测试会模拟部分故障，最终以测试汇总及跳过原因为准。实际模型的生成质量、速度和内存峰值仍需另测。
+
+### 模型目录与运行设置
+
+节点使用 ComfyUI 的模型目录及额外路径。若仓库与 ComfyUI 同级且有同名软链接，`download.py` 能从仓库真实路径和链接路径定位同一模型目录。日后准备权重时可显式指定 `--models-dir "$HOME/workspace/ComfyUI/models/magi2"`。模型布局见[模型怎么放](#模型怎么放)。
+
+GB10 的两类缓存使用统一上限，先预留系统、计算和预读空间，再优先在 GPU 侧缓存权重。两项缓存设置均为 `-1` 自动、`0` 禁用、正数限制 GiB。Linux 选择 `auto` 时使用 `standard` 分片读取，可按需预读。旧工作流中的 Windows 专用 `nvme*` 模式会回退到 `standard`。不需要更换磁盘。
+
+本机 comfy-kitchen 0.2.45 通过了 SOL 小张量检查。SageAttention 1.0.6 缺少 GB10 使用的 FP8 接口。仅 SOL 可用时，满足长度条件且步数大于 2 才使用中间步加速。首尾步、短序列或两项均不可用时，使用原生注意力。
+
+### 回退与清理
+
+- 在启动 ComfyUI 的终端设置 `export WF_MAGI2_ADA_FP8=0` 可停用三项融合和自动自检。执行 `unset WF_MAGI2_ADA_FP8` 后重新启动即可恢复。SAGE 和 SOL 由各自的节点开关控制。
+- 需要重建私有目录时，等编码进程退出，按 `isolated_encode.py --check` 打印的路径找到 `${XDG_CACHE_HOME:-$HOME/.cache}/wf-magi2/cpython-313/text_linux_aarch64-<摘要>`。先将对应目录移走并保留备份，再执行离线检查。原清单和对应的 wheel 保留时可以重新展开。恢复旧版时配套使用原清单与其缓存目录。
+- 卸载时只移除 `custom_nodes` 下指向本仓库的软链接。按需清理上述插件缓存和 `vendor/` 下的三个 wheel。无需卸载 Conda 中的包。
+
+## 已经装过旧版 Windows 插件
 
 等队列空闲后关闭 ComfyUI。用完整包更新时，先把旧插件移到 `custom_nodes` 外备份，再放入新目录。模型、输入素材和个人工作流留在原处。检查新插件目录里同时有 `check_convrot.py`、`backend/ada_fp8.py` 和 `backend/stream.py`，重启后继续使用原工作流。需要回退时，关闭程序，移出新版，把备份放回原处。
 

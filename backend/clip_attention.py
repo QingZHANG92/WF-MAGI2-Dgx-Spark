@@ -81,13 +81,13 @@ def kernel(mode, device):
         core = sage_core()
         # SageAttention 2.2 exports the SM120 FP8 kernel via _qattn_sm89.
         capability = "SM80_ENABLED" if mode == "sage_fp16" else "SM89_ENABLED"
-        if not getattr(core, capability, False):
-            raise ImportError(f"Missing compiled kernel for {mode}")
+        name = "sageattn_qk_int8_pv_fp16_cuda" if mode == "sage_fp16" else "sageattn_qk_int8_pv_fp8_cuda"
+        op = getattr(core, name, None)
+        if not getattr(core, capability, False) or not callable(op):
+            raise ImportError(f"SageAttention lacks {name} ({capability}) for {arch}")
         if arch in ("sm120", "sm121"):
-            return partial(core.sageattn_qk_int8_pv_fp8_cuda,
-                           qk_quant_gran="per_warp", pv_accum_dtype="fp32+fp16")
-        return (core.sageattn_qk_int8_pv_fp16_cuda if mode == "sage_fp16"
-                else core.sageattn_qk_int8_pv_fp8_cuda)
+            return partial(op, qk_quant_gran="per_warp", pv_accum_dtype="fp32+fp16")
+        return op
     raise ValueError("Unknown attention mode")
 
 

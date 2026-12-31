@@ -57,7 +57,7 @@ class WeightSession:
                 tuple(map(_identity, files)),
             )
             if packed is not None and (
-                    key != prev_key or (packed[0].ram_used and not _host_headroom())
+                    key != prev_key or ((packed[0].ram_used or packed[0].shared) and not _host_headroom())
                     or (packed[0].vram_used and _cuda_headroom(target) < 8 * _GIB)):
                 _release_cache(packed[0])
                 packed = None

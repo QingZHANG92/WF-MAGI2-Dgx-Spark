@@ -199,7 +199,7 @@ class MAGI2BlockSwap:
     RETURN_TYPES = ("WFMAGI2_SWAP",)
     RETURN_NAMES = ("swap",)
     FUNCTION = "settings"
-    DESCRIPTION = "Automatically fit packed weights and expert batches to the available memory. Set smaller limits to leave more room for other tasks."
+    DESCRIPTION = "自动分配权重缓存和专家批量。DGX Spark 的内存与显存缓存共用一个总预算，可分别设置上限。"
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -209,7 +209,7 @@ class MAGI2BlockSwap:
             "token_chunk": ("INT", {"default": 0, "min": 0, "max": 16384, "step": 32,
                 "tooltip": "Zero selects a chunk size automatically. A positive value caps rows processed together."}),
             "prefetch": ("BOOLEAN", {"default": True,
-                "tooltip": "Read the next batch into pinned host memory during GPU work. Disable to save RAM."}),
+                "tooltip": "计算时预读下一批权重。DGX Spark 使用普通内存，关闭预读可减少内存占用。"}),
             "fast_grouped_mm": ("BOOLEAN", {"default": True,
                 "tooltip": "Use grouped expert multiplication when supported. Disable to force the PyTorch fallback."}),
         }, "optional": {
@@ -536,7 +536,7 @@ class _MAGI2AttentionNode:
 
 class MAGI2SageAttention(_MAGI2AttentionNode):
     flag = "sage_fp8"
-    DESCRIPTION = "SAGE 自动匹配计算精度。30 系尝试 FP16，40 系、50 系优先 FP8。与 SOL 同时可用时负责首尾步。不兼容时保留基础加速。"
+    DESCRIPTION = "SAGE 自动匹配计算精度。30 系尝试 FP16，40 系、50 系和 GB10 尝试 FP8。需兼容的 CUDA 算子。与 SOL 同时可用时负责首尾步。"
 
 
 class MAGI2SOLAttention(_MAGI2AttentionNode):
@@ -606,7 +606,7 @@ class MAGI2StagedSampler(MAGI2Sampler):
         inputs["optional"]["release_between_stages"] = ("BOOLEAN", {
             "default": True, "tooltip": "Release unused CUDA buffers between stages. Keep the model loader cache off."})
         inputs["optional"]["expert_io"] = (["auto", "standard", "nvme", "nvme_hot", "nvme_dynamic"], {
-            "default": "auto", "tooltip": "auto 按平台和预取设置选择，Windows INT4-ConvRot、W4A8、NVFP4 默认尝试动态缓存。 nvme streams packed batches. nvme_hot holds first-step expert groups. nvme_dynamic protects common matrices, then ranks expert groups by actual use between steps."})
+            "default": "auto", "tooltip": "Linux 使用 standard 分片读取和可选预读。Windows 的 nvme 直读压缩权重，nvme_hot 保留首步专家组，nvme_dynamic 优先保留公共矩阵并按使用频率调整专家缓存。"})
         inputs["optional"]["expand_cache"] = ("BOOLEAN", {
             "default": True, "tooltip": "显存和内存缓存按实际余量规划。允许小显存短片使用更多余量，仍受手动上限限制。"})
         inputs["optional"]["attention_mode"] = (["nodes", "native", "sage_fp8", "sage_fp8_sol", "sage_fp16", "sol"], {

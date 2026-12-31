@@ -137,12 +137,25 @@ def _setup_source(choice):
     return {}
 
 
+def default_models_dir():
+    plugin = Path(__file__).absolute().parent
+    if plugin.parent.name == "custom_nodes":
+        return plugin.parent.parent / "models/magi2"
+    # A checkout beside ComfyUI may be linked into custom_nodes. Verify the
+    # link before choosing a sibling application's model directory.
+    comfy = plugin.parent / "ComfyUI"
+    link = comfy / "custom_nodes" / plugin.name
+    if link.is_symlink() and link.resolve() == plugin.resolve():
+        return comfy / "models/magi2"
+    return plugin.parent.parent / "models/magi2"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--format", choices=VARIANTS, default="int4")
     parser.add_argument("--i2v", action="store_true", help="Also download the Wan first-frame encoder")
     parser.add_argument("--r2v", action="store_true", help="Include the Wan and Qwen vision encoders for references")
-    parser.add_argument("--models-dir", type=Path, default=Path(__file__).absolute().parents[2] / "models/magi2")
+    parser.add_argument("--models-dir", type=Path, default=default_models_dir())
     parser.add_argument("--text-encoder", type=str.lower, choices=[*TEXT_REPOS, *GGUF, "skip"], default="bf16",
                         help="Qwen3.5-27B checkpoint. Use skip to keep a local installation.")
     scope = parser.add_mutually_exclusive_group()

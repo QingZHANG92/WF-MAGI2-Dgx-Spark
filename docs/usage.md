@@ -4,7 +4,7 @@
 
 ## 查看融合加速
 
-用 `MAGI-2-INT4-ConvRot` 生成时，在 ComfyUI 控制台搜索 `ConvRot tiles`。SM89 沿用 v4.0.0 的路径，SM120 从 v4.1.0 开始按本机自检结果启用。SAGE 和 SOL 仍由画布上的两个节点控制。
+用 `MAGI-2-INT4-ConvRot` 生成时，在 ComfyUI 控制台搜索 `ConvRot tiles`。SM89 沿用 v4.0.0 的路径，SM120 和 SM121 按本机自检结果启用。SAGE 和 SOL 仍由画布上的两个节点控制。
 
 | 控制台字段 | 对应工作 |
 | --- | --- |
@@ -14,11 +14,11 @@
 
 每步统计的是实际计算块数，随序列长度和路由变化。某一项为 0，表示该步没走这项融合。三项都没用时没有这一行。INT4 整数码可精确表示，激活转 FP8 有舍入，成片可能变化。
 
-### 50 系的首次自检
+### SM120 和 SM121 的首次自检
 
-用到 ConvRot 的 SM120 设备会在独立的 Python 进程里用小张量试算，和普通计算的结果逐行比较。检查只读本机运行库，不加载模型或读取素材，不联网。首次编译会多花一点时间，同一个 ComfyUI 进程内每张卡复用自己的检查结果。重启后重新检查。
+用到 ConvRot 的 SM120 和 SM121 设备会在独立的 Python 进程里用小张量试算，和普通计算的结果逐行比较。检查只读本机运行库，不加载模型或读取素材，不联网。首次编译会多花一点时间，同一个 ComfyUI 进程内每张卡复用自己的检查结果。重启后重新检查。
 
-- 看到 `SM120 ConvRot checks passed` 后，先看通过的项目，再看每一步的 `SM120 ConvRot tiles`。通过自检只说明可用，实际采用以计数为准。
+- 看到 `ConvRot checks passed` 后，先看通过的项目，再看每一步的 `ConvRot tiles`。DGX Spark 的日志前缀为 `SM121`。通过自检只说明可用，实际采用以计数为准。
 - 看到某一项 `check failed`，该项继续用原算法。自检进程异常退出、超过 120 秒、两套 Windows Triton 包同时存在或运行库不匹配，三项都按原算法执行。检查 CUDA、PyTorch、Triton 版本及启动器的 Python 路径，修好后重启。请勿为了提速修改 Windows 看门狗或覆盖整套环境。
 - 想排查时，先等队列空闲，在插件根目录用 ComfyUI 的 Python 执行 `python -B check_convrot.py --device 0`。数字是当前进程可见的 CUDA 设备序号。末行 `passed` 对应通过项目和最大逐行相对误差，`failed` 记录失败类型。此命令也可独立检查 SM89。手动结果不会改写正在运行的 ComfyUI。
 - 自检不能覆盖所有尺寸或驱动状态。采样中遇到可恢复的算子错误会停用出错的分支。显存不足、驱动重置或底层崩溃仍可能中止任务。
@@ -31,13 +31,13 @@
 $env:WF_MAGI2_ADA_FP8 = "0"
 ~~~
 
-这会一起关闭 SM89 或 SM120 的三条 ConvRot 融合路径，也会跳过 SM120 自检。SAGE 和 SOL 仍按工作流开关执行，原有的硬盘预读也会保留。恢复时关闭这次的实例，在同一个终端执行下列命令，再正常启动。
+Linux Bash 使用 `export WF_MAGI2_ADA_FP8=0`，恢复时用 `unset WF_MAGI2_ADA_FP8`。这会关闭三条 ConvRot 融合路径，并跳过自动自检。SAGE 和 SOL 仍按工作流开关执行，原有的硬盘预读也会保留。Windows PowerShell 可在同一个终端执行下列命令恢复，再正常启动。
 
 ~~~powershell
 Remove-Item Env:\WF_MAGI2_ADA_FP8 -ErrorAction SilentlyContinue
 ~~~
 
-## 第一次使用
+## Windows 第一次使用
 
 1. 将 Windows 完整包中的 **WF-MAGI2** 文件夹放进 **ComfyUI/custom_nodes**。确认存在 `ComfyUI/custom_nodes/WF-MAGI2/__init__.py`，不要再套一层同名目录。已有原版 Wrapper 可以保留，两套节点的标识独立。
 2. 已有对应模型可直接复用。需要下载时，在插件目录双击 **prepare_models.cmd**。选 1 看完整模型的体积，选 2 只补参考组件，确认后才下载。工具使用 Hugging Face，模型默认放在 `ComfyUI/models/magi2`。模型主文件很大，建议放在本地 NVMe 固态硬盘。
@@ -93,6 +93,8 @@ Windows 上的 `ComfyUI process read I/O` 是整个 ComfyUI 进程在采样期�
 
 ## 安装条件和排查
 
+- DGX Spark 请参照 [Linux ARM64 安装指南](install.md#dgx-spark)。使用 `standard` 分片读取和统一内存预算。日志中的 `direct reads` 和 `H2D` 属于 Windows 直读统计，在 Linux 上为零不代表预读未生效。
+
 - 适用 Windows x64 标准 CPython。需现有可运行的 ComfyUI、匹配的 CUDA 版 PyTorch、filelock（PyTorch 依赖）、torchvision、Triton 以及 ComfyUI 的音视频及常用 Python 依赖。本次 SM89 实测组合为 RTX 4070 Ti 12 GB、32 GB 内存、Python 3.12、PyTorch 2.10.0+cu130、torchvision 0.25、triton-windows 3.6。其他组合不保证相同速度或可运行时长。
 - SAGE / SOL 需要至少 12288 个有效 token 和兼容的 CUDA 环境。跨片缓存和 DMD2 LoRA 会让默认注意力路径回到常规计算。加速组件缺失、已知算子不兼容时会尝试其他可用路径。显存不足、模型缺失、驱动故障等仍需解决。
 
@@ -102,6 +104,7 @@ Windows 上的 `ComfyUI process read I/O` 是整个 ComfyUI 进程在采样期�
 | RTX 30 系 SM86 | 尝试 SAGE FP16 和 SOL | 在 4070 Ti 上验证调度与相应算子，待真机确认 |
 | RTX 40 系 SM89 | 优先 SAGE FP8 和 SOL，包括 16 GB 和 24 GB 型号 | 4070 Ti 实测，其他显存容量的预算经模拟 |
 | RTX 50 系和 RTX PRO Blackwell SM120 | 尝试 SAGE FP8 和 SOL。INT4-ConvRot 通过自检后按项启用融合 | 旧版有 5060 Ti 和 RTX PRO 5000 的注意力外测记录。v4.1.0 融合已离线编译，待 SM120 实机验证 |
+| DGX Spark GB10 SM121 | 优先使用环境中兼容的注意力算子，INT4-ConvRot 逐项自检 | 三项融合和 SOL 已通过合成张量检查。当前 SAGE 缺少 FP8 接口，未验证完整工作流 |
 
 W4A8 已在真实分片上比对过直读、传输、缓存复用和前 3 层输出。整片速度、最长时长和画面质量需要在目标机器上实测。
 
